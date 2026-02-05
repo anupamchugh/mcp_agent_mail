@@ -128,5 +128,6 @@ PY
   fi
 fi
 export HTTP_BEARER_TOKEN
+export HTTP_PATH="${HTTP_PATH:-/mcp}"
 
 uv run python -m mcp_agent_mail.cli serve-http "$@"
