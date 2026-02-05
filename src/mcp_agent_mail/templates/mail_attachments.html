@@ -51,7 +51,7 @@
                 {{ it.subject }}
               </h3>
               <div class="text-sm text-slate-600 dark:text-slate-400">
-                {{ it.created }}
+                <span data-local-time="{{ it.created }}">{{ it.created }}</span>
               </div>
             </a>
             <a href="/mail/{{ project.slug }}/message/{{ it.id }}"

@@ -215,6 +215,76 @@
     </div>
   </div>
 
+  <!-- Active Agents Overview -->
+  <section class="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-6 py-4">
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <h2 class="text-lg font-semibold text-slate-900 dark:text-white">Active Agents</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400">
+          Active in the last {{ agent_active_window_minutes }} min
+        </p>
+      </div>
+      <div class="text-sm font-semibold text-slate-900 dark:text-white">
+        <span x-text="activeAgents.length"></span>
+        <span class="text-slate-500 dark:text-slate-400">active</span>
+      </div>
+    </div>
+    <template x-if="activeAgents.length === 0">
+      <div class="text-sm text-slate-500 dark:text-slate-400">
+        No active agents in the selected window.
+      </div>
+    </template>
+    <div x-show="activeAgents.length > 0" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <template x-for="agent in activeAgents" :key="agent.id">
+        <a
+          :href="`/mail/${encodeURIComponent(agent.project_slug || '')}/inbox/${encodeURIComponent(agent.name || '')}`"
+          class="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 px-3 py-2 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-900 dark:text-white truncate" x-text="agent.name"></span>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-medium">
+              Active
+            </span>
+          </div>
+          <div class="text-xs text-slate-600 dark:text-slate-400 truncate" x-text="agent.project_name"></div>
+          <div class="text-xs text-slate-500 dark:text-slate-500 mt-1" x-text="agent.last_active_local"></div>
+        </a>
+      </template>
+    </div>
+    <div class="mt-5 flex items-center justify-between mb-3">
+      <div>
+        <h3 class="text-base font-semibold text-slate-900 dark:text-white">Dormant Agents</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400">Not active in the last {{ agent_active_window_minutes }} min</p>
+      </div>
+      <div class="text-sm font-semibold text-slate-900 dark:text-white">
+        <span x-text="dormantAgents.length"></span>
+        <span class="text-slate-500 dark:text-slate-400">dormant</span>
+      </div>
+    </div>
+    <template x-if="dormantAgents.length === 0">
+      <div class="text-sm text-slate-500 dark:text-slate-400">
+        No dormant agents yet.
+      </div>
+    </template>
+    <div x-show="dormantAgents.length > 0" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <template x-for="agent in dormantAgents" :key="agent.id">
+        <a
+          :href="`/mail/${encodeURIComponent(agent.project_slug || '')}/inbox/${encodeURIComponent(agent.name || '')}`"
+          class="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/30 px-3 py-2 hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-800 dark:text-slate-200 truncate" x-text="agent.name"></span>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-medium">
+              Dormant
+            </span>
+          </div>
+          <div class="text-xs text-slate-600 dark:text-slate-400 truncate" x-text="agent.project_name"></div>
+          <div class="text-xs text-slate-500 dark:text-slate-500 mt-1" x-text="agent.last_active_local"></div>
+        </a>
+      </template>
+    </div>
+  </section>
+
   <!-- Gmail-style Split Pane Layout -->
   <div class="flex overflow-hidden mb-8 transition-all duration-300"
        :class="isFullscreen ? 'fixed inset-0 top-16 z-50 max-h-none min-h-0' : 'max-h-[500px] md:max-h-[650px] lg:max-h-[750px] min-h-[400px] md:min-h-[550px] lg:min-h-[650px]'">
@@ -617,7 +687,7 @@
           </div>
           <div class="flex items-center gap-2">
             <i data-lucide="calendar" class="w-3.5 h-3.5"></i>
-            <span class="text-xs">{{ p.created_at }}</span>
+            <span class="text-xs" data-local-time="{{ p.created_at }}">{{ p.created_at }}</span>
           </div>
         </div>
 
@@ -658,6 +728,9 @@ function unifiedInboxManager() {
   return {
     // Data
     allMessages: {{ messages | tojson if messages else '[]' }},
+    allAgents: {{ agents | tojson if agents else '[]' }},
+    activeAgents: {{ active_agents | tojson if active_agents else '[]' }},
+    dormantAgents: {{ dormant_agents | tojson if dormant_agents else '[]' }},
     filteredMessages: [],
     selectedMessage: null,
     selectedMessages: [],
@@ -745,7 +818,37 @@ function unifiedInboxManager() {
       return `Updated ${diffDays}d ago`;
     },
 
+    normalizeMessages(messages) {
+      return messages.map((msg) => {
+        const createdTs = msg.created_ts || msg.created_full || '';
+        const createdFull = (typeof window.formatLocalTimestamp === 'function')
+          ? window.formatLocalTimestamp(createdTs)
+          : (msg.created_full || msg.created_ts || '');
+        return {
+          ...msg,
+          created_full: createdFull,
+        };
+      });
+    },
+
+    normalizeActiveAgents(agents) {
+      return (agents || []).map((agent) => {
+        const lastActive = agent.last_active_ts || '';
+        const lastActiveLocal = (typeof window.formatLocalTimestamp === 'function')
+          ? window.formatLocalTimestamp(lastActive)
+          : (agent.last_active_label || '');
+        return {
+          ...agent,
+          last_active_local: lastActiveLocal,
+        };
+      });
+    },
+
     init() {
+      this.allMessages = this.normalizeMessages(this.allMessages);
+      this.allAgents = this.normalizeActiveAgents(this.allAgents);
+      this.activeAgents = this.normalizeActiveAgents(this.activeAgents);
+      this.dormantAgents = this.normalizeActiveAgents(this.dormantAgents);
       this.filteredMessages = [...this.allMessages];
       this.filterMessages();
       this.lastRefreshTime = new Date();
@@ -991,7 +1094,19 @@ function unifiedInboxManager() {
         const payload = await response.json();
         const incomingMessages = Array.isArray(payload.messages) ? payload.messages : [];
 
-        this.allMessages = incomingMessages;
+        this.allMessages = this.normalizeMessages(incomingMessages);
+        if (Array.isArray(payload.agents)) {
+          this.allAgents = this.normalizeActiveAgents(payload.agents);
+          this.activeAgents = this.allAgents.filter(a => a.is_active);
+          this.dormantAgents = this.allAgents.filter(a => !a.is_active);
+        } else {
+        if (Array.isArray(payload.active_agents)) {
+          this.activeAgents = this.normalizeActiveAgents(payload.active_agents);
+        }
+        if (Array.isArray(payload.dormant_agents)) {
+          this.dormantAgents = this.normalizeActiveAgents(payload.dormant_agents);
+        }
+        }
         this.filterMessages();
 
         if (previouslySelectedId) {

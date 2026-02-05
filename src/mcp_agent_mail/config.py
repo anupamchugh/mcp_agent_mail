@@ -252,6 +252,8 @@ class Settings:
     messaging_auto_register_recipients: bool
     # When true, attempt a contact handshake automatically if delivery is blocked
     messaging_auto_handshake_on_block: bool
+    # Agent activity window (seconds) for "active" status in UI
+    agent_active_window_seconds: int
 
 
 def _bool(value: str, *, default: bool) -> bool:
@@ -473,6 +475,7 @@ def get_settings() -> Settings:
         agent_name_enforcement_mode=_agent_name_mode(_decouple_config("AGENT_NAME_ENFORCEMENT_MODE", default="coerce")),
         messaging_auto_register_recipients=_bool(_decouple_config("MESSAGING_AUTO_REGISTER_RECIPIENTS", default="true"), default=True),
         messaging_auto_handshake_on_block=_bool(_decouple_config("MESSAGING_AUTO_HANDSHAKE_ON_BLOCK", default="true"), default=True),
+        agent_active_window_seconds=_int(_decouple_config("AGENT_ACTIVE_WINDOW_SECONDS", default="600"), default=600),
     )
 
 

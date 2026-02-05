@@ -3209,6 +3209,45 @@
           return dateString;
         }
       };
+
+      // Local time formatting helper (browser/system locale + timezone)
+      window.formatLocalTimestamp = function(dateString, options) {
+        if (!dateString) return '';
+        try {
+          let normalized = String(dateString).trim();
+          if (!normalized) return '';
+          const hasTimezone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(normalized);
+          if (!hasTimezone) {
+            normalized = normalized.replace(' ', 'T') + 'Z';
+          }
+          const dt = new Date(normalized);
+          if (Number.isNaN(dt.getTime())) return dateString;
+          const formatter = new Intl.DateTimeFormat(undefined, options || {
+            dateStyle: 'medium',
+            timeStyle: 'short'
+          });
+          return formatter.format(dt);
+        } catch (e) {
+          console.error('formatLocalTimestamp error:', e);
+          return dateString;
+        }
+      };
+
+      window.applyLocalTimeFormatting = function() {
+        const nodes = document.querySelectorAll('[data-local-time]');
+        nodes.forEach((node) => {
+          const raw = node.getAttribute('data-local-time') || '';
+          if (!raw) return;
+          const formatted = window.formatLocalTimestamp(raw);
+          if (formatted) {
+            node.textContent = formatted;
+          }
+        });
+      };
+
+      document.addEventListener('DOMContentLoaded', () => {
+        window.applyLocalTimeFormatting();
+      });
     </script>
 
     {% block scripts %}{% endblock %}

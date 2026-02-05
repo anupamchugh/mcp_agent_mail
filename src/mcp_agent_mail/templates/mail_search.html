@@ -230,7 +230,7 @@
               </div>
               <div class="flex items-center gap-1.5">
                 <i data-lucide="calendar" class="w-4 h-4"></i>
-                <span>{{ r.created }}</span>
+                <span data-local-time="{{ r.created }}">{{ r.created }}</span>
               </div>
               {% if r.thread_id %}
                 <div class="flex items-center gap-1.5">

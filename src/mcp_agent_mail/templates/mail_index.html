@@ -82,8 +82,8 @@
       </div>
       <div class="space-y-2">
         <p class="text-sm font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Active Agents</p>
-        <p class="text-4xl font-bold text-slate-400 dark:text-slate-500 stat-number">—</p>
-        <p class="text-sm text-slate-500 dark:text-slate-500">Metrics coming soon</p>
+        <p class="text-4xl font-bold text-slate-900 dark:text-white stat-number">{{ total_active_agents }}</p>
+        <p class="text-sm text-slate-500 dark:text-slate-500">{{ total_agents }} total</p>
       </div>
     </div>
 
@@ -98,8 +98,8 @@
       </div>
       <div class="space-y-2">
         <p class="text-sm font-semibold text-slate-600 dark:text-slate-400 uppercase tracking-wide">Total Messages</p>
-        <p class="text-4xl font-bold text-slate-400 dark:text-slate-500 stat-number">—</p>
-        <p class="text-sm text-slate-500 dark:text-slate-500">Metrics coming soon</p>
+        <p class="text-4xl font-bold text-slate-900 dark:text-white stat-number">{{ total_messages }}</p>
+        <p class="text-sm text-slate-500 dark:text-slate-500">Across all projects</p>
       </div>
     </div>
   </div>
@@ -201,7 +201,7 @@
               <div class="w-6 h-6 bg-slate-100 dark:bg-slate-700 rounded-lg flex items-center justify-center">
                 <i data-lucide="calendar" class="w-3.5 h-3.5"></i>
               </div>
-              <span class="text-xs">{{ p.created_at }}</span>
+              <span class="text-xs" data-local-time="{{ p.created_at }}">{{ p.created_at }}</span>
             </div>
           </div>
 
@@ -217,7 +217,7 @@
                     <i data-lucide="mail" class="w-3.5 h-3.5 text-white"></i>
                   </div>
                 </div>
-                <span class="text-xs font-medium">0 agents • 0 msgs</span>
+                <span class="text-xs font-medium">{{ p.active_agent_count }} active • {{ p.agent_count }} total</span>
               </div>
               <div class="flex items-center gap-2 text-primary-600 dark:text-primary-400 font-medium group-hover:gap-3 transition-all duration-300">
                 <span class="text-xs">Open</span>

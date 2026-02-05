@@ -268,7 +268,7 @@
                 <span class="text-slate-300 dark:text-slate-600">•</span>
                 <div class="flex items-center gap-1.5">
                   <i data-lucide="calendar" class="w-4 h-4"></i>
-                  <span>{{ r.created }}</span>
+                  <span data-local-time="{{ r.created }}">{{ r.created }}</span>
                 </div>
                 {% if r.thread_id %}
                   <span class="text-slate-300 dark:text-slate-600">•</span>
@@ -311,16 +311,10 @@
         </div>
       </div>
       {% if agents %}
-        <div class="flex items-center gap-3">
-          <label class="inline-flex items-center gap-2 px-3 py-2 bg-slate-100 dark:bg-slate-800 rounded-lg text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
-            <input id="agents-active-only" type="checkbox" class="accent-emerald-600">
-            <span>Active only</span>
-          </label>
-          <span id="agents-count" class="px-4 py-2 bg-success-100 dark:bg-success-900/30 text-success-700 dark:text-success-300 text-sm font-bold rounded-full flex items-center gap-2">
-            <span class="w-2 h-2 bg-success-500 rounded-full animate-pulse"></span>
-            <span id="agents-count-text">{{ agents|length }} active</span>
-          </span>
-        </div>
+        <span class="px-4 py-2 bg-success-100 dark:bg-success-900/30 text-success-700 dark:text-success-300 text-sm font-bold rounded-full flex items-center gap-2">
+          <span class="w-2 h-2 bg-success-500 rounded-full animate-pulse"></span>
+          {{ agent_active_count }} active • {{ agents|length }} total
+        </span>
       {% endif %}
     </div>
 
@@ -328,8 +322,6 @@
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {% for a in agents %}
           <div class="group relative bg-white dark:bg-slate-800 rounded-2xl p-6 shadow-soft border-2 border-slate-200 dark:border-slate-700 hover:border-success-400 dark:hover:border-success-600 transition-all duration-300 card-hover overflow-hidden stagger-item"
-               data-heartbeat="{{ a.heartbeat_status or 'unknown' }}"
-               data-lifecycle="{{ a.lifecycle_status or 'active' }}"
                style="animation-delay: {{ [loop.index0 * 0.05, 1.0]|min }}s;">
 
             <!-- Decorative gradient blob -->
@@ -341,46 +333,27 @@
                 <i data-lucide="bot" class="w-7 h-7 text-white"></i>
               </div>
               <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2">
-                  <h3 class="text-lg font-bold text-slate-900 dark:text-white truncate group-hover:text-success-600 dark:group-hover:text-success-400 transition-colors">
-                    {{ a.name }}
-                  </h3>
-                  {% if (a.lifecycle_status or 'active') == 'dead' %}
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300">
-                      Dead
-                    </span>
-                  {% endif %}
-                </div>
+                <h3 class="text-lg font-bold text-slate-900 dark:text-white truncate group-hover:text-success-600 dark:group-hover:text-success-400 transition-colors">
+                  {{ a.name }}
+                </h3>
                 <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 mt-1">
                   <span class="truncate">{{ a.program }}</span>
                   <span class="text-slate-300 dark:text-slate-600">•</span>
                   <span class="truncate">{{ a.model }}</span>
                 </div>
-                <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 mt-2">
-                  {% set hb = a.heartbeat_status or 'unknown' %}
-                  <span class="relative flex h-2.5 w-2.5">
-                    <span class="absolute inline-flex h-full w-full rounded-full opacity-60
-                      {% if hb == 'alive' %} bg-emerald-400 animate-ping
-                      {% elif hb == 'stale' %} bg-amber-400
-                      {% elif hb == 'offline' %} bg-rose-400
-                      {% else %} bg-slate-400
-                      {% endif %}"></span>
-                    <span class="relative inline-flex rounded-full h-2.5 w-2.5
-                      {% if hb == 'alive' %} bg-emerald-500
-                      {% elif hb == 'stale' %} bg-amber-500
-                      {% elif hb == 'offline' %} bg-rose-500
-                      {% else %} bg-slate-400
-                      {% endif %}"></span>
-                  </span>
-                  <span class="uppercase tracking-wide font-semibold">{{ hb }}</span>
-                  {% if a.heartbeat_age_seconds is not none %}
-                    <span class="text-slate-300 dark:text-slate-600">•</span>
-                    <span>{{ a.heartbeat_age_seconds }}s</span>
+                <div class="flex items-center gap-2 mt-2">
+                  {% if a.is_active %}
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold rounded-full">
+                      <span class="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></span>
+                      Active
+                    </span>
+                  {% else %}
+                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-full">
+                      <span class="w-1.5 h-1.5 bg-slate-400 rounded-full"></span>
+                      Dormant
+                    </span>
                   {% endif %}
-                </div>
-                <div class="text-xs text-slate-600 dark:text-slate-400 mt-2">
-                  <span class="text-slate-400 dark:text-slate-500">Last active:</span>
-                  <span>{{ a.last_active_local or a.last_active_ts }}</span>
+                  <span class="text-xs text-slate-500 dark:text-slate-400">Last active: <span data-local-time="{{ a.last_active_ts }}">{{ a.last_active_label }}</span></span>
                 </div>
               </div>
             </div>
@@ -398,14 +371,6 @@
                       data-tippy-content="Copy agent name"
                       aria-label="Copy agent name">
                 <i data-lucide="copy" class="w-4 h-4"></i>
-              </button>
-              <button onclick="updateAgentStatus(this.dataset.agentName, this.dataset.nextStatus)"
-                      data-agent-name="{{ a.name }}"
-                      data-next-status="{% if (a.lifecycle_status or 'active') == 'dead' %}active{% else %}dead{% endif %}"
-                      class="p-2.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded-lg transition-all duration-200 shadow-sm hover:shadow-md"
-                      data-tippy-content="{% if (a.lifecycle_status or 'active') == 'dead' %}Revive agent{% else %}Mark dead{% endif %}"
-                      aria-label="{% if (a.lifecycle_status or 'active') == 'dead' %}Revive agent{% else %}Mark agent dead{% endif %}">
-                <i data-lucide="{% if (a.lifecycle_status or 'active') == 'dead' %}heart-pulse{% else %}skull{% endif %}" class="w-4 h-4"></i>
               </button>
             </div>
           </div>
@@ -470,65 +435,6 @@
         }
       }, 800);
     });
-
-    // Auto-detect timezone and reload with tz param (once)
-    const tzAutoKey = 'agentmail_tz_autoset';
-    const params = new URLSearchParams(window.location.search);
-    if (!params.get('tz') && !sessionStorage.getItem(tzAutoKey)) {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (tz) {
-        sessionStorage.setItem(tzAutoKey, '1');
-        params.set('tz', tz);
-        const newUrl = `${window.location.pathname}?${params.toString()}`;
-        window.location.replace(newUrl);
-      }
-    }
-
-    // Active-only agent filter
-    const activeToggle = document.getElementById('agents-active-only');
-    const agentCards = Array.from(document.querySelectorAll('[data-heartbeat]'));
-    const agentsCountText = document.getElementById('agents-count-text');
-
-    const renderAgentFilter = () => {
-      if (!activeToggle || agentCards.length === 0) return;
-      const activeOnly = activeToggle.checked;
-      let visible = 0;
-      agentCards.forEach((card) => {
-        const status = (card.getAttribute('data-heartbeat') || '').toLowerCase();
-        const lifecycle = (card.getAttribute('data-lifecycle') || 'active').toLowerCase();
-        const isActive = (status === 'alive' || status === 'stale') && lifecycle !== 'dead';
-        const show = activeOnly ? isActive : true;
-        card.classList.toggle('hidden', !show);
-        if (show) visible += 1;
-      });
-      if (agentsCountText) {
-        agentsCountText.textContent = `${visible} active`;
-      }
-    };
-
-    activeToggle?.addEventListener('change', renderAgentFilter);
-    renderAgentFilter();
-
-    window.updateAgentStatus = async (agentName, nextStatus) => {
-      if (!agentName || !nextStatus) return;
-      const resp = await fetch(`/mail/{{ project.slug }}/agents/${encodeURIComponent(agentName)}/status`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      if (!resp.ok) {
-        console.error('Failed to update agent status');
-        return;
-      }
-      const data = await resp.json();
-      const cards = Array.from(document.querySelectorAll('[data-lifecycle]'));
-      const card = cards.find((c) => c.querySelector('h3')?.textContent?.trim() === agentName);
-      if (card) {
-        card.setAttribute('data-lifecycle', data.lifecycle_status || nextStatus);
-      }
-      renderAgentFilter();
-      window.location.reload();
-    };
   });
 </script>
 {% endblock %}

@@ -368,6 +368,35 @@ def _record_recent(tool_name: str, project: Optional[str], agent: Optional[str])
     RECENT_TOOL_USAGE.append((datetime.now(timezone.utc), tool_name, project, agent))
 
 
+def _normalize_agent_names(agent_value: Any) -> list[str]:
+    if not agent_value:
+        return []
+    if isinstance(agent_value, str):
+        return [agent_value]
+    if isinstance(agent_value, (list, tuple, set)):
+        return [str(item) for item in agent_value if item]
+    return []
+
+
+async def _touch_agent_last_active(project_key: Optional[str], agent_name: Optional[str]) -> None:
+    if not project_key or not agent_name:
+        return
+    try:
+        project = await _get_project_by_identifier(str(project_key))
+        agent = await _get_agent(project, str(agent_name))
+    except Exception:
+        return
+    try:
+        async with get_session() as session:
+            db_agent = await session.get(Agent, agent.id)
+            if db_agent:
+                db_agent.last_active_ts = _naive_utc()
+                session.add(db_agent)
+                await session.commit()
+    except Exception:
+        return
+
+
 def _instrument_tool(
     tool_name: str,
     *,
@@ -403,6 +432,10 @@ def _instrument_tool(
                 _enforce_capabilities(ctx, required_caps, tool_name)
             project_value = _extract_argument(bound, project_arg)
             agent_value = _extract_argument(bound, agent_arg)
+            agent_names = _normalize_agent_names(agent_value)
+            if project_value and agent_names:
+                for _agent_name in agent_names:
+                    await _touch_agent_last_active(project_value, _agent_name)
 
             # Rich logging: Log tool call start if enabled
             settings = get_settings()

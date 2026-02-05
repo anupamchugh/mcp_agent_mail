@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mcp-agent-mail": {
-      "httpUrl": "http://127.0.0.1:8765/api/",
-      "headers": {        "Authorization": "Bearer YOUR_BEARER_TOKEN"}
+      "httpUrl": "http://127.0.0.1:8765/mcp/",
+      "headers": {        "Authorization": "Bearer 5e416cc8b07c803916b4411322bc213ad9615c84773d7f7b88a058a4b81c260a"}
     }
   }
 }

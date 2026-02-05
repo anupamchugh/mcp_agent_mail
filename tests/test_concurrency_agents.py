@@ -42,6 +42,12 @@ def random_id(length: int = 6) -> str:
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=length))
 
 
+def _require_dict_result(result: object, *, label: str) -> dict[str, Any]:
+    if isinstance(result, Exception):
+        raise AssertionError(f"{label} failed: {result}")
+    return cast(dict[str, Any], result)
+
+
 def get_inbox_items(result) -> list[dict]:
     """Extract inbox items from a call_tool result as a list of dicts.
 
@@ -66,15 +72,6 @@ def get_inbox_items(result) -> list[dict]:
                 items.append(item.__dict__)
         return items
     return []
-
-
-def require_dict_result(result: object, label: str) -> dict[str, Any]:
-    """Ensure an asyncio.gather result is a dict, not an exception."""
-    if isinstance(result, Exception):
-        raise AssertionError(f"{label} failed: {result}")
-    if not isinstance(result, dict):
-        raise AssertionError(f"{label} returned non-dict result: {result}")
-    return cast(dict[str, Any], result)
 
 
 async def count_messages_in_db(project_id: int) -> int:
@@ -201,8 +198,8 @@ class TestConcurrentMessageSending:
 
             # Verify no exceptions and all sends succeeded
             for i, r in enumerate(results):
-                result = require_dict_result(r, f"Agent {i}")
-                assert result["result"]["count"] >= 1, f"Agent {i} should have at least 1 delivery"
+                payload = _require_dict_result(r, label=f"Agent {i}")
+                assert payload["result"]["count"] >= 1, f"Agent {i} should have at least 1 delivery"
 
             # Verify all expected subjects exist (data integrity)
             pid = await get_project_id(project_key)
@@ -377,9 +374,9 @@ class TestConcurrentFileReservations:
 
             # All should succeed with no conflicts
             for i, r in enumerate(results):
-                result = require_dict_result(r, f"Agent {i}")
-                assert len(result["granted"]) == 1, f"Agent {i} should get reservation"
-                assert len(result["conflicts"]) == 0, f"Agent {i} should have no conflicts"
+                payload = _require_dict_result(r, label=f"Agent {i}")
+                assert len(payload["granted"]) == 1, f"Agent {i} should get reservation"
+                assert len(payload["conflicts"]) == 0, f"Agent {i} should have no conflicts"
 
 
 # ============================================================================
@@ -443,9 +440,9 @@ class TestConcurrentInboxFetches:
 
             # Verify no exceptions - fetches complete successfully
             for i, r in enumerate(results):
-                result = require_dict_result(r, f"Agent {i}")
+                payload = _require_dict_result(r, label=f"Agent {i}")
                 # Each agent should have some messages in their inbox
-                assert result["count"] >= 0, f"Agent {i} fetch should return count"
+                assert payload["count"] >= 0, f"Agent {i} fetch should return count"
 
     @pytest.mark.asyncio
     async def test_rapid_repeated_inbox_fetches(self, isolated_env):
@@ -911,8 +908,8 @@ class TestRaceConditions:
 
             # All should succeed (idempotent)
             for i, r in enumerate(results):
-                result = require_dict_result(r, f"Attempt {i}")
-                assert result["read"]
+                payload = _require_dict_result(r, label=f"Attempt {i}")
+                assert payload["read"] is True
 
     @pytest.mark.asyncio
     async def test_simultaneous_acknowledgement(self, isolated_env):
@@ -960,5 +957,5 @@ class TestRaceConditions:
 
             # All should succeed (idempotent)
             for i, r in enumerate(results):
-                result = require_dict_result(r, f"Attempt {i}")
-                assert result["acknowledged"]
+                payload = _require_dict_result(r, label=f"Attempt {i}")
+                assert payload["acknowledged"] is True

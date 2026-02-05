@@ -6,26 +6,23 @@ import argparse
 import asyncio
 import base64
 import contextlib
-import hmac
 import importlib
 import json
 import logging
 import re
 from collections.abc import MutableMapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol, cast
-from zoneinfo import ZoneInfo
 
 import structlog
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
-from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import NoResultFound
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.types import Receive, Scope, Send
 
@@ -63,68 +60,6 @@ async def _project_slug_from_id(pid: int | None) -> str | None:
         row = await session.execute(text("SELECT slug FROM projects WHERE id = :pid"), {"pid": pid})
         res = row.fetchone()
         return res[0] if res and res[0] else None
-
-
-def _parse_db_ts(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    try:
-        text_val = str(value).strip()
-        if not text_val:
-            return None
-        if text_val.endswith("Z"):
-            text_val = text_val[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(text_val)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    except Exception:
-        return None
-
-
-def _resolve_timezone(value: str | None) -> str | None:
-    if value is None:
-        return None
-    tz = value.strip()
-    if not tz:
-        return None
-    try:
-        ZoneInfo(tz)
-        return tz
-    except Exception:
-        return "UTC"
-
-
-def _format_local(value: Any, tz: str | None) -> str | None:
-    if not tz:
-        return None
-    tz_name = _resolve_timezone(tz)
-    if not tz_name:
-        return None
-    parsed = _parse_db_ts(value)
-    if not parsed:
-        return None
-    try:
-        return parsed.astimezone(ZoneInfo(tz_name)).isoformat()
-    except Exception:
-        return parsed.astimezone(timezone.utc).isoformat()
-
-
-def _heartbeat_status_from_ts(last_ts: Any, settings: Settings) -> dict[str, Any]:
-    if not settings.agent_heartbeat_enabled:
-        return {"status": "disabled", "age_seconds": None}
-    last = _parse_db_ts(last_ts)
-    if last is None:
-        return {"status": "unknown", "age_seconds": None}
-    now = datetime.now(timezone.utc)
-    age = max(0.0, (now - last).total_seconds())
-    if age <= settings.agent_heartbeat_alive_seconds:
-        status = "alive"
-    elif age <= settings.agent_heartbeat_stale_seconds:
-        status = "stale"
-    else:
-        status = "offline"
-    return {"status": status, "age_seconds": int(age)}
 
 
 __all__ = ["build_http_app", "main"]
@@ -275,26 +210,6 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         self._token = token
         self._allow_localhost = allow_localhost
 
-    @staticmethod
-    def _is_localhost(host: str) -> bool:
-        """Check if host is a localhost address, including IPv4-mapped IPv6."""
-        if not host:
-            return False
-        # Standard localhost addresses
-        if host in {"127.0.0.1", "::1", "localhost"}:
-            return True
-        # IPv4-mapped IPv6 address (::ffff:127.0.0.1)
-        return bool(host.lower().startswith("::ffff:") and host[7:] == "127.0.0.1")
-
-    @staticmethod
-    def _has_forwarded_headers(request: Request) -> bool:
-        """Detect proxy-forwarded headers to avoid trusting localhost behind proxies."""
-        headers = request.headers
-        return any(
-            name in headers
-            for name in ("x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded")
-        )
-
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint):
         if request.method == "OPTIONS":  # allow CORS preflight
             return await call_next(request)
@@ -305,13 +220,10 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             client_host = request.client.host if request.client else ""
         except Exception:
             client_host = ""
-        # Check for localhost bypass (including IPv4-mapped IPv6 addresses)
-        if self._allow_localhost and self._is_localhost(client_host) and not self._has_forwarded_headers(request):
+        if self._allow_localhost and client_host in {"127.0.0.1", "::1", "localhost"}:
             return await call_next(request)
         auth_header = request.headers.get("Authorization", "")
-        expected_header = f"Bearer {self._token}"
-        # Use constant-time comparison to prevent timing attacks
-        if not hmac.compare_digest(auth_header, expected_header):
+        if auth_header != f"Bearer {self._token}":
             return JSONResponse({"detail": "Unauthorized"}, status_code=status.HTTP_401_UNAUTHORIZED)
         return await call_next(request)
 
@@ -537,11 +449,11 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
                 client_host = request.client.host if request.client else ""
             except Exception:
                 client_host = ""
-            if (
-                bool(getattr(self.settings.http, "allow_localhost_unauthenticated", False))
-                and client_host in {"127.0.0.1", "::1", "localhost"}
-                and not BearerAuthMiddleware._has_forwarded_headers(request)
-            ):
+            if bool(getattr(self.settings.http, "allow_localhost_unauthenticated", False)) and client_host in {
+                "127.0.0.1",
+                "::1",
+                "localhost",
+            }:
                 roles.add("writer")
 
         # RBAC enforcement (skip for localhost when allowed)
@@ -549,11 +461,11 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
             client_host = request.client.host if request.client else ""
         except Exception:
             client_host = ""
-        is_local_ok = (
-            bool(getattr(self.settings.http, "allow_localhost_unauthenticated", False))
-            and client_host in {"127.0.0.1", "::1", "localhost"}
-            and not BearerAuthMiddleware._has_forwarded_headers(request)
-        )
+        is_local_ok = bool(getattr(self.settings.http, "allow_localhost_unauthenticated", False)) and client_host in {
+            "127.0.0.1",
+            "::1",
+            "localhost",
+        }
         if self._rbac_enabled and not is_local_ok and kind in {"tools", "resources"}:
             is_reader = bool(roles & self._reader_roles)
             is_writer = bool(roles & self._writer_roles) or (not roles)
@@ -1152,13 +1064,11 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 finally:
                     with contextlib.suppress(Exception):
                         await http_transport.terminate()
-                    if not server_task.done():
-                        server_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                    with contextlib.suppress(Exception):
                         await server_task
 
     # Mount at both '/base' and '/base/' to tolerate either form from clients/tests
-    mount_base = settings.http.path or "/api"
+    mount_base = settings.http.path or "/mcp"
     if not mount_base.startswith("/"):
         mount_base = "/" + mount_base
     base_no_slash = mount_base.rstrip("/") or "/"
@@ -1298,6 +1208,68 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             html = await tpl.render_async(**ctx)
             return HTMLResponse(html)
 
+        def _coerce_utc(ts: datetime | str | None) -> datetime | None:
+            if ts is None:
+                return None
+            if isinstance(ts, str):
+                raw = ts.strip()
+                if not raw:
+                    return None
+                try:
+                    parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                except ValueError:
+                    return None
+            else:
+                parsed = ts
+            if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
+                return parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+
+        def _format_last_active(ts: datetime | None) -> str:
+            if ts is None:
+                return "Never"
+            return ts.strftime("%Y-%m-%d %H:%M UTC")
+
+        def _is_agent_active(ts: datetime | None, window_seconds: int) -> bool:
+            if ts is None:
+                return False
+            now = datetime.now(timezone.utc)
+            window = timedelta(seconds=window_seconds)
+            return ts >= (now - window)
+
+        async def _collect_agent_statuses(
+            session: AsyncSession, window_seconds: int
+        ) -> list[dict[str, Any]]:
+            rows = await session.execute(
+                text(
+                    """
+                    SELECT a.id, a.name, a.program, a.model, a.last_active_ts,
+                           p.slug, p.human_key
+                    FROM agents a
+                    JOIN projects p ON p.id = a.project_id
+                    ORDER BY (a.last_active_ts IS NULL) ASC, a.last_active_ts DESC, a.name ASC
+                    """
+                )
+            )
+            agents: list[dict[str, Any]] = []
+            for r in rows.fetchall():
+                last_active_dt = _coerce_utc(r[4])
+                is_active = _is_agent_active(last_active_dt, window_seconds)
+                agents.append(
+                    {
+                        "id": int(r[0]),
+                        "name": r[1],
+                        "program": r[2],
+                        "model": r[3],
+                        "last_active_ts": last_active_dt.isoformat() if last_active_dt else None,
+                        "last_active_label": _format_last_active(last_active_dt),
+                        "is_active": is_active,
+                        "project_slug": r[5],
+                        "project_name": r[6],
+                    }
+                )
+            return agents
+
         def _parse_fts_query(
             raw: str, scope_preference: str | None = None
         ) -> tuple[str, str, str, list[dict[str, str]]]:
@@ -1368,6 +1340,10 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             safe_limit = max(1, min(int(limit), 1000))
             messages: list[dict[str, Any]] = []
             projects: list[dict[str, Any]] = []
+            agent_statuses: list[dict[str, Any]] = []
+            active_agents: list[dict[str, Any]] = []
+            dormant_agents: list[dict[str, Any]] = []
+            settings = get_settings()
 
             try:
                 await ensure_schema()
@@ -1378,6 +1354,11 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                     sibling_map = await get_project_sibling_data()
 
                 async with get_session() as session:
+                    agent_statuses = await _collect_agent_statuses(
+                        session, settings.agent_active_window_seconds
+                    )
+                    active_agents = [a for a in agent_statuses if a.get("is_active")]
+                    dormant_agents = [a for a in agent_statuses if not a.get("is_active")]
                     # Fetch recent messages with sender/project and computed recipient list
                     query = text(
                         """
@@ -1460,7 +1441,7 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                                 "body_length": body_length,
                                 "excerpt": excerpt,
                                 "created_ts": str(r[4]),
-                                "created_full": created_dt.strftime("%B %d, %Y at %I:%M %p"),
+                                "created_full": created_dt.isoformat(),
                                 "created_relative": created_relative,
                                 "importance": r[5] or "normal",
                                 "thread_id": r[6],
@@ -1495,7 +1476,13 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             except Exception as exc:  # pragma: no cover - defensive logging
                 logging.error("Error fetching unified inbox data", exc_info=True, extra={"error": str(exc)})
 
-            return {"messages": messages, "projects": projects}
+            return {
+                "messages": messages,
+                "projects": projects,
+                "agents": agent_statuses,
+                "active_agents": active_agents,
+                "dormant_agents": dormant_agents,
+            }
 
         @fastapi_app.get("/mail", response_class=HTMLResponse)
         async def mail_unified_inbox() -> HTMLResponse:
@@ -1506,6 +1493,12 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 "mail_unified_inbox.html",
                 messages=payload.get("messages", []),
                 projects=payload.get("projects", []),
+                active_agents=payload.get("active_agents", []),
+                agents=payload.get("agents", []),
+                dormant_agents=payload.get("dormant_agents", []),
+                agent_active_window_minutes=max(
+                    1, int(get_settings().agent_active_window_seconds / 60)
+                ),
             )
 
         @fastapi_app.get("/mail/api/unified-inbox", response_class=JSONResponse)
@@ -1527,25 +1520,57 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             await ensure_schema()
             await refresh_project_sibling_suggestions()
             sibling_map = await get_project_sibling_data()
+            settings = get_settings()
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            active_cutoff = now - timedelta(seconds=settings.agent_active_window_seconds)
             async with get_session() as session:
                 rows = await session.execute(
-                    text("SELECT id, slug, human_key, created_at FROM projects ORDER BY created_at DESC")
+                    text(
+                        """
+                    SELECT p.id, p.slug, p.human_key, p.created_at,
+                           COUNT(DISTINCT a.id) AS agent_count,
+                           SUM(CASE WHEN a.last_active_ts >= :cutoff THEN 1 ELSE 0 END) AS active_agent_count,
+                           MAX(a.last_active_ts) AS last_activity
+                    FROM projects p
+                    LEFT JOIN agents a ON a.project_id = p.id
+                    GROUP BY p.id, p.slug, p.human_key, p.created_at
+                    ORDER BY (last_activity IS NULL) ASC, last_activity DESC, p.created_at DESC
+                    """
+                    ),
+                    {"cutoff": active_cutoff},
                 )
                 projects = []
                 for r in rows.fetchall():
                     project_id = int(r[0])
                     siblings = sibling_map.get(project_id, {"confirmed": [], "suggested": []})
+                    last_active_dt = _coerce_utc(r[6])
                     projects.append(
                         {
                             "id": project_id,
                             "slug": r[1],
                             "human_key": r[2],
                             "created_at": str(r[3]),
+                            "agent_count": int(r[4] or 0),
+                            "active_agent_count": int(r[5] or 0),
+                            "last_active_ts": last_active_dt.isoformat() if last_active_dt else None,
                             "confirmed_siblings": siblings.get("confirmed", []),
                             "suggested_siblings": siblings.get("suggested", []),
                         }
                     )
-            return await _render("mail_index.html", projects=projects)
+            total_agents = sum(p.get("agent_count", 0) for p in projects)
+            total_active_agents = sum(p.get("active_agent_count", 0) for p in projects)
+            total_messages = 0
+            async with get_session() as session:
+                total_messages = int(
+                    (await session.execute(text("SELECT COUNT(*) FROM messages"))).scalar() or 0
+                )
+            return await _render(
+                "mail_index.html",
+                projects=projects,
+                total_agents=total_agents,
+                total_active_agents=total_active_agents,
+                total_messages=total_messages,
+            )
 
         @fastapi_app.get("/mail/{project}", response_class=HTMLResponse)
         async def mail_project(
@@ -1554,9 +1579,9 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             scope: str | None = None,
             order: str | None = None,
             boost: int | None = None,
-            tz: str | None = None,
         ) -> HTMLResponse:
             await ensure_schema()
+            settings = get_settings()
             async with get_session() as session:
                 proj = await session.execute(
                     text("SELECT id, slug, human_key FROM projects WHERE slug = :k OR human_key = :k"), {"k": project}
@@ -1567,32 +1592,25 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 pid = int(prow[0])
                 agents_q = await session.execute(
                     text(
-                        "SELECT id, name, program, model, last_active_ts, last_heartbeat_ts, lifecycle_status "
-                        "FROM agents WHERE project_id = :pid ORDER BY name"
+                        "SELECT id, name, program, model, last_active_ts FROM agents WHERE project_id = :pid ORDER BY last_active_ts DESC, name"
                     ),
                     {"pid": pid},
                 )
-                settings = get_settings()
-                tz_name = _resolve_timezone(tz)
                 agents = []
                 for r in agents_q.fetchall():
-                    heartbeat = _heartbeat_status_from_ts(r[5], settings)
+                    last_active_dt = _coerce_utc(r[4])
                     agents.append(
                         {
                             "id": r[0],
                             "name": r[1],
                             "program": r[2],
                             "model": r[3],
-                            "last_active_ts": r[4],
-                            "last_heartbeat_ts": r[5],
-                            "heartbeat_status": heartbeat.get("status"),
-                            "heartbeat_age_seconds": heartbeat.get("age_seconds"),
-                            "lifecycle_status": r[6] or "active",
-                            "timezone": tz_name,
-                            "last_active_local": _format_local(r[4], tz_name),
-                            "last_heartbeat_local": _format_local(r[5], tz_name),
+                            "last_active_ts": last_active_dt.isoformat() if last_active_dt else None,
+                            "last_active_label": _format_last_active(last_active_dt),
+                            "is_active": _is_agent_active(last_active_dt, settings.agent_active_window_seconds),
                         }
                     )
+                agent_active_count = sum(1 for a in agents if a.get("is_active"))
                 matched_messages: list[dict] = []
                 if q and q.strip():
                     # Prefer FTS5 when available (fts_messages maintained by triggers)
@@ -1651,6 +1669,7 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 "mail_project.html",
                 project={"id": pid, "slug": prow[1], "human_key": prow[2]},
                 agents=agents,
+                agent_active_count=agent_active_count,
                 q=q or "",
                 scope=scope or "",
                 order=order or "relevance",
@@ -1659,7 +1678,7 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 results=matched_messages,
             )
 
-        @fastapi_app.post("/mail/api/projects/{project_id}/siblings/{other_id}", response_class=JSONResponse)
+        @fastapi_app.post("/api/projects/{project_id}/siblings/{other_id}", response_class=JSONResponse)
         async def update_project_sibling(project_id: int, other_id: int, request: Request) -> JSONResponse:
             try:
                 payload = await request.json()
@@ -1699,7 +1718,13 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
         async def unified_inbox(limit: int = 10000, filter_importance: str | None = None) -> HTMLResponse:
             """Unified inbox showing messages from all active agents across all projects."""
             await ensure_schema()
+            settings = get_settings()
             async with get_session() as session:
+                agent_statuses = await _collect_agent_statuses(
+                    session, settings.agent_active_window_seconds
+                )
+                active_agents = [a for a in agent_statuses if a.get("is_active")]
+                dormant_agents = [a for a in agent_statuses if not a.get("is_active")]
                 # Get all projects with their agents
                 projects_query = await session.execute(
                     text(
@@ -1830,11 +1855,16 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 total_agents=sum(p["agent_count"] for p in projects_data),
                 total_messages=len(messages),
                 filter_importance=filter_importance or "",
+                active_agents=active_agents,
+                agents=agent_statuses,
+                dormant_agents=dormant_agents,
+                agent_active_window_minutes=max(1, int(settings.agent_active_window_seconds / 60)),
             )
 
         @fastapi_app.get("/mail/{project}/inbox/{agent}", response_class=HTMLResponse)
         async def mail_inbox(project: str, agent: str, limit: int = 10000, page: int = 1) -> HTMLResponse:
             await ensure_schema()
+            settings = get_settings()
             async with get_session() as session:
                 prow = (
                     await session.execute(
@@ -1847,12 +1877,20 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 pid = int(prow[0])
                 arow = (
                     await session.execute(
-                        text("SELECT id, name FROM agents WHERE project_id = :pid AND lower(name) = lower(:name)"),
+                        text(
+                            "SELECT id, name, last_active_ts FROM agents WHERE project_id = :pid AND lower(name) = lower(:name)"
+                        ),
                         {"pid": pid, "name": agent},
                     )
                 ).fetchone()
                 if not arow:
                     return await _render("error.html", message="Agent not found")
+                last_active_dt = _coerce_utc(arow[2])
+                agent_status = {
+                    "last_active_ts": last_active_dt.isoformat() if last_active_dt else None,
+                    "last_active_label": _format_last_active(last_active_dt),
+                    "is_active": _is_agent_active(last_active_dt, settings.agent_active_window_seconds),
+                }
                 offset = max(0, (max(1, page) - 1) * max(1, limit))
                 inbox_rows = await session.execute(
                     text(
@@ -1884,6 +1922,7 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 "mail_inbox.html",
                 project={"slug": prow[1], "human_key": prow[2]},
                 agent=agent,
+                agent_status=agent_status,
                 items=items,
                 page=page,
                 limit=limit,
@@ -2119,61 +2158,6 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
                 import traceback
                 traceback.print_exc()
                 raise HTTPException(status_code=500, detail=f"Failed to mark messages as read: {exc!s}") from exc
-
-        @fastapi_app.post("/mail/{project}/agents/{agent}/status")
-        async def set_agent_status(project: str, agent: str, request: Request) -> JSONResponse:
-            """Update an agent lifecycle status (active/dead)."""
-            await ensure_schema()
-            try:
-                payload = await request.json()
-                status_value = str(payload.get("status", "")).strip().lower()
-                if status_value not in {"active", "dead"}:
-                    raise HTTPException(status_code=400, detail="Invalid status. Use 'active' or 'dead'.")
-
-                async with get_session() as session:
-                    prow = (
-                        await session.execute(
-                            text("SELECT id, slug FROM projects WHERE slug = :k OR human_key = :k"),
-                            {"k": project},
-                        )
-                    ).fetchone()
-                    if not prow:
-                        raise HTTPException(status_code=404, detail="Project not found")
-
-                    pid = int(prow[0])
-                    arow = (
-                        await session.execute(
-                            text("SELECT id FROM agents WHERE project_id = :pid AND name = :name"),
-                            {"pid": pid, "name": agent},
-                        )
-                    ).fetchone()
-                    if not arow:
-                        raise HTTPException(status_code=404, detail="Agent not found")
-
-                    aid = int(arow[0])
-                    now = datetime.now(timezone.utc).replace(tzinfo=None)
-                    await session.execute(
-                        text(
-                            "UPDATE agents SET lifecycle_status = :status, last_active_ts = :ts WHERE id = :aid"
-                        ),
-                        {"status": status_value, "ts": now, "aid": aid},
-                    )
-                    await session.commit()
-
-                return JSONResponse(
-                    {
-                        "success": True,
-                        "agent": agent,
-                        "project": prow[1],
-                        "lifecycle_status": status_value,
-                    }
-                )
-            except HTTPException:
-                raise
-            except Exception as exc:
-                import traceback
-                traceback.print_exc()
-                raise HTTPException(status_code=500, detail=f"Failed to update agent status: {exc!s}") from exc
 
         @fastapi_app.get("/mail/{project}/thread/{thread_id}", response_class=HTMLResponse)
         async def mail_thread(project: str, thread_id: str) -> HTMLResponse:
@@ -2993,18 +2977,19 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
             finally:
                 repo.close()
 
-        @fastapi_app.get("/mail/api/projects/{project}/agents")
+        @fastapi_app.get("/api/projects/{project}/agents")
         async def api_project_agents(project: str) -> JSONResponse:
             """Get list of agents for a project."""
             # Validate project slug
             if not _validate_project_slug(project):
                 raise HTTPException(status_code=400, detail="Invalid project identifier")
 
+            settings = get_settings()
             async with get_session() as session:
                 # Get project ID
                 proj_result = await session.execute(
                     text("SELECT id FROM projects WHERE slug = :k OR human_key = :k"),
-                    {"k": project}
+                    {"k": project},
                 )
                 prow = proj_result.fetchone()
                 if not prow:
@@ -3012,12 +2997,29 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
 
                 # Get agents for this project
                 agents_result = await session.execute(
-                    text("SELECT name FROM agents WHERE project_id = :pid ORDER BY name"),
-                    {"pid": prow[0]}
+                    text(
+                        "SELECT name, last_active_ts, program, model FROM agents WHERE project_id = :pid ORDER BY name"
+                    ),
+                    {"pid": prow[0]},
                 )
-                agents = [r[0] for r in agents_result.fetchall()]
+                agents = []
+                agent_details = []
+                for r in agents_result.fetchall():
+                    name = r[0]
+                    last_active_dt = _coerce_utc(r[1])
+                    agents.append(name)
+                    agent_details.append(
+                        {
+                            "name": name,
+                            "program": r[2],
+                            "model": r[3],
+                            "last_active_ts": last_active_dt.isoformat() if last_active_dt else None,
+                            "last_active_label": _format_last_active(last_active_dt),
+                            "is_active": _is_agent_active(last_active_dt, settings.agent_active_window_seconds),
+                        }
+                    )
 
-            return JSONResponse({"agents": agents})
+            return JSONResponse({"agents": agents, "agent_details": agent_details})
 
         @fastapi_app.get("/mail/archive/time-travel", response_class=HTMLResponse)
         async def archive_time_travel() -> HTMLResponse:
@@ -3079,35 +3081,6 @@ def build_http_app(settings: Settings, server=None) -> FastAPI:
         with contextlib.suppress(Exception):
             structlog.get_logger("ui").error("ui_init_failed", error=str(exc))
         pass
-
-    # Static web UI (SPA) routing support
-    def _resolve_web_root() -> Path | None:
-        candidates: list[Path] = []
-        with contextlib.suppress(Exception):
-            candidates.append(Path(__file__).resolve().parents[3] / "web")
-        candidates.append(Path.cwd() / "web")
-        for candidate in candidates:
-            try:
-                if candidate.exists() and (candidate / "index.html").exists():
-                    return candidate
-            except Exception:
-                continue
-        return None
-
-    web_root = _resolve_web_root()
-    if web_root is not None:
-        fastapi_app.mount("/", StaticFiles(directory=str(web_root), html=True), name="web")
-
-        def _is_api_path(path: str) -> bool:
-            if base_no_slash == "/":
-                return True
-            return path == base_no_slash or path.startswith(base_no_slash + "/")
-
-        @fastapi_app.exception_handler(HTTPException)
-        async def spa_fallback(request: Request, exc: HTTPException):
-            if exc.status_code == status.HTTP_404_NOT_FOUND and not _is_api_path(request.url.path):
-                return FileResponse(web_root / "index.html")
-            return await http_exception_handler(request, exc)
 
     return fastapi_app
 
