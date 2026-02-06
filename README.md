@@ -10,6 +10,73 @@ Think of it as asynchronous email + directory + change-intent signaling for your
 
 Status: Under active development. The design is captured in detail in `project_idea_and_guide.md` (start with the original prompt at the top of that file).
 
+---
+
+## Fork Features (anupamchugh/mcp_agent_mail)
+
+This fork adds **agent lifecycle management**, **heartbeat presence**, and **local timezone support** on top of upstream. These features were [proposed upstream in PR #77](https://github.com/Dicklesworthstone/mcp_agent_mail/pull/77) and reviewed positively by the maintainer, but the project has a policy of not merging outside PRs. The maintainer noted he may implement some of these ideas independently.
+
+### Agent Heartbeat & Presence
+
+Agents now report heartbeats automatically. Each agent gets a computed presence status based on configurable staleness thresholds:
+
+| Status | Meaning |
+|--------|---------|
+| `alive` | Heartbeat received within threshold |
+| `stale` | Last heartbeat is older than threshold but not timed out |
+| `offline` | No heartbeat within timeout window |
+| `unknown` | No heartbeat ever recorded |
+
+### Soft Lifecycle Management
+
+Two new MCP tools for managing agent lifecycle:
+
+- **`mark_agent_dead`** — Marks an agent as `dead`. Dead agents are soft-blocked from receiving messages (prevents wasted work sending to agents that won't read).
+- **`revive_agent`** — Brings a dead agent back to `active` status.
+
+Messages to dead agents are blocked by default, but callers can override with `allow_dead_recipients=True` for cases like audit trails or post-mortem coordination.
+
+### Local Time Formatting
+
+Agent resources accept an optional `?tz=` query parameter (e.g., `?tz=Asia/Kolkata`) and return additional fields:
+
+- `timezone` — The requested timezone
+- `last_active_local` — Last activity in local time
+- `last_heartbeat_local` — Last heartbeat in local time
+
+UTC remains canonical. Local fields are derived on read, never stored.
+
+### CLI Commands
+
+```bash
+am agents list <project>              # List agents with presence status
+am agents dead <project> <agent>      # Mark agent as dead
+am agents revive <project> <agent>    # Revive a dead agent
+```
+
+### UI Controls
+
+The web viewer (`/mail/{project}`) shows:
+- Agent presence badges (alive/stale/offline)
+- "Mark Dead" / "Revive" action buttons
+- Local timestamps (auto-detected from browser timezone)
+
+### Using This Fork
+
+```bash
+# Clone this fork instead of upstream
+git clone https://github.com/anupamchugh/mcp_agent_mail.git
+cd mcp_agent_mail
+
+# Install and run (same as upstream)
+uv sync
+uv run scripts/run_server_with_token.sh
+```
+
+Or point your MCP config to this fork's repo URL.
+
+---
+
 ## Why this exists
 
 Modern projects often run multiple coding agents at once (backend, frontend, scripts, infra). Without a shared coordination fabric, agents:
